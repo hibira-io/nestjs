@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 - Waiting rooms: `WaitingRoom(room, { failOpen: true })` (off by default) lets visitors without a pass through when the Hibira waiting page can't be reached (timeout, network error or 5xx, checked with a 1.5 s timeout and cached 15 s). `@HibiraFailOpen()` marks those requests; `onFailOpen` is called for each; `queueReachable()` is the check on its own.
 
