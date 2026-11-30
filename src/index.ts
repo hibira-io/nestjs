@@ -36,7 +36,10 @@ export {
 } from './options';
 export { streamToChannel, textOf, type StreamResult, type StreamSource, type StreamToChannelOptions, type Triggerer } from './stream';
 export {
+  forgetQueueProbes,
+  HibiraFailOpen,
   HibiraPass,
+  queueReachable,
   verifyPass,
   WaitingRoom,
   waitingRoomUrl,

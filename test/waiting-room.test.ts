@@ -6,7 +6,7 @@ import { Controller, Get, type MiddlewareConsumer, Module, type NestModule, Post
 import { NestFactory } from '@nestjs/core';
 import { FastifyAdapter } from '@nestjs/platform-fastify';
 
-import { HibiraModule, HibiraPass, verifyPass, WaitingRoom, type WaitingRoomPass } from '../src';
+import { forgetQueueProbes, HibiraFailOpen, HibiraModule, HibiraPass, queueReachable, verifyPass, WaitingRoom, type WaitingRoomPass } from '../src';
 import { creds } from './helpers';
 
 // Signed by the Hibira server (internal/waitroom NewPass) at 1800000000, ttl 30 min.
@@ -113,3 +113,71 @@ for (const platform of ['express', 'fastify'] as const) {
     });
   });
 }
+
+@Controller('fo')
+class FailOpenPages {
+  @Get(':id')
+  page(@HibiraFailOpen() failOpen: boolean, @HibiraPass() pass?: WaitingRoomPass) {
+    return `fail-open ${failOpen} ${pass?.number ?? '-'}`;
+  }
+
+  @Post(':id')
+  buy(@HibiraFailOpen() failOpen: boolean) {
+    return `bought ${failOpen}`;
+  }
+}
+
+const probeCalls: Array<[string, number]> = [];
+const seen: string[] = [];
+
+@Module({ imports: [HibiraModule.forRoot({ ...creds, host: 'ws.example.com' })], controllers: [FailOpenPages] })
+class FailOpenModule implements NestModule {
+  configure(consumer: MiddlewareConsumer) {
+    consumer.apply(WaitingRoom('fo-room', {
+      failOpen: true,
+      probe: async (url, timeoutMs) => { probeCalls.push([url, timeoutMs]); return 522; },
+      onFailOpen: ({ url }) => seen.push(url),
+    })).forRoutes(FailOpenPages);
+  }
+}
+
+for (const platform of ['express', 'fastify'] as const) {
+  describe(`WaitingRoom fail-open on ${platform}`, () => {
+    let app: INestApplication;
+    let base: string;
+
+    before(async () => {
+      forgetQueueProbes();
+      probeCalls.length = 0;
+      seen.length = 0;
+      app = platform === 'express'
+        ? await NestFactory.create(FailOpenModule, { logger: false })
+        : await NestFactory.create(FailOpenModule, new FastifyAdapter(), { logger: false });
+      await app.listen(0, '127.0.0.1');
+      base = (await app.getUrl()).replace('[::1]', '127.0.0.1');
+    });
+    after(() => app.close());
+
+    it('lets visitors through when the waiting page is down', async () => {
+      const res = await fetch(base + '/fo/1', { redirect: 'manual' });
+      assert.equal(res.status, 200);
+      assert.equal(await res.text(), 'fail-open true -');
+      assert.equal(await (await fetch(base + '/fo/1', { method: 'POST' })).text(), 'bought true');
+      assert.deepEqual(probeCalls, [['https://ws.example.com/waitroom/test-key/fo-room', 1500]]);
+      assert.equal(seen.length, 2);
+    });
+  });
+}
+
+describe('queueReachable', () => {
+  it('keeps the queue when up, treats errors as down, and caches', async () => {
+    forgetQueueProbes();
+    let calls = 0;
+    const up = async () => { calls++; return 200; };
+    assert.equal(await queueReachable({ appKey: 'k', room: 'up', probe: up }), true);
+    assert.equal(await queueReachable({ appKey: 'k', room: 'up', probe: up }), true);
+    assert.equal(calls, 1);
+    assert.equal(await queueReachable({ appKey: 'k', room: 'err', probe: async () => { throw new Error('timeout'); } }), false);
+    assert.equal(await queueReachable({ appKey: 'k', room: 'five', probe: async () => 503 }), false);
+  });
+});
