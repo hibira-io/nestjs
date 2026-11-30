@@ -38,6 +38,50 @@ export interface WaitingRoomOptions {
   previousSecret?: string;
   /** Default: `hibira_wr_<room>`. */
   cookieName?: string;
+  /**
+   * Let visitors without a pass through when the waiting page can't be
+   * reached (timeout, network error or 5xx). Off by default. Such requests
+   * have no pass; `@HibiraFailOpen()` is true.
+   */
+  failOpen?: boolean;
+  /** How long the fail-open check waits for the waiting page. Default: 1500 ms. */
+  failOpenTimeoutMs?: number;
+  /** Called with the request URL each time a visitor is let in by fail-open. */
+  onFailOpen?: (info: { room: string; url: string }) => void;
+  /** Replaces the HTTP check used for fail-open (for tests): resolves to the status code. */
+  probe?: (url: string, timeoutMs: number) => Promise<number>;
+}
+
+const PROBE_CACHE_MS = 15_000;
+const probes = new Map<string, { up: boolean; until: number; pending?: Promise<boolean> }>();
+
+async function fetchStatus(url: string, timeoutMs: number): Promise<number> {
+  const res = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
+  await res.body?.cancel().catch(() => undefined);
+  return res.status;
+}
+
+/**
+ * True when the room's status URL answers below 500 within `timeoutMs`. The
+ * answer is kept for 15 seconds per room, and concurrent checks share one request.
+ */
+export async function queueReachable({ appKey, room, host = 'https://ws.hibira.io', timeoutMs = 1500, probe = fetchStatus }: {
+  appKey: string; room: string; host?: string; timeoutMs?: number; probe?: (url: string, timeoutMs: number) => Promise<number>;
+}): Promise<boolean> {
+  const url = new URL(`/waitroom/${encodeURIComponent(appKey)}/${encodeURIComponent(room)}`, host).toString();
+  const cached = probes.get(url);
+  if (cached?.pending) return cached.pending;
+  if (cached && Date.now() < cached.until) return cached.up;
+  const pending = probe(url, timeoutMs).then((status) => status < 500, () => false);
+  probes.set(url, { up: cached?.up ?? true, until: 0, pending });
+  const up = await pending;
+  probes.set(url, { up, until: Date.now() + PROBE_CACHE_MS });
+  return up;
+}
+
+/** Forgets the cached reachability checks (for tests). */
+export function forgetQueueProbes(): void {
+  probes.clear();
 }
 
 function b64url(s: string): Buffer | null {
@@ -84,7 +128,7 @@ function readCookie(header: string | undefined, name: string): string | undefine
   return undefined;
 }
 
-type Req = IncomingMessage & { originalUrl?: string; protocol?: string; hibiraPass?: WaitingRoomPass; raw?: Req };
+type Req = IncomingMessage & { originalUrl?: string; protocol?: string; hibiraPass?: WaitingRoomPass; hibiraFailOpen?: boolean; raw?: Req };
 
 function requestUrl(req: Req): URL {
   const proto = req.protocol ?? ((req.socket as { encrypted?: boolean }).encrypted ? 'https' : 'http');
@@ -104,13 +148,14 @@ function requestUrl(req: Req): URL {
  * ```
  *
  * Non-GET requests without a pass get a 403. Read the pass with `@HibiraPass()`.
+ * With `failOpen: true`, visitors are let in when the waiting page can't be reached.
  */
 export function WaitingRoom(room: string, options: WaitingRoomOptions = {}): Type<NestMiddleware> {
   @Injectable()
   class HibiraWaitingRoomMiddleware implements NestMiddleware {
     constructor(@Inject(HIBIRA_OPTIONS) private readonly hibira: ResolvedHibiraOptions) {}
 
-    use(req: Req, res: ServerResponse, next: (error?: unknown) => void): void {
+    async use(req: Req, res: ServerResponse, next: (error?: unknown) => void): Promise<void> {
       const o = this.hibira;
       const secret = [o.secret, options.previousSecret].filter((s): s is string => !!s);
       const cookieName = options.cookieName ?? `hibira_wr_${room}`;
@@ -137,14 +182,21 @@ export function WaitingRoom(room: string, options: WaitingRoomOptions = {}): Typ
         next();
         return;
       }
+      const port = o.port && o.port !== (o.useTLS ? '443' : '80') ? `:${o.port}` : '';
+      const host = options.host ?? `${o.useTLS ? 'https' : 'http'}://${o.host}${port}`;
+      if (options.failOpen && !(await queueReachable({ appKey: o.key, room, host, timeoutMs: options.failOpenTimeoutMs, probe: options.probe }))) {
+        req.hibiraFailOpen = true;
+        res.removeHeader('Cache-Control');
+        options.onFailOpen?.({ room, url: url.toString() });
+        next();
+        return;
+      }
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.statusCode = 403;
         res.setHeader('Content-Type', 'application/json');
         res.end(JSON.stringify({ error: 'waiting_room', message: 'join the waiting room first' }));
         return;
       }
-      const port = o.port && o.port !== (o.useTLS ? '443' : '80') ? `:${o.port}` : '';
-      const host = options.host ?? `${o.useTLS ? 'https' : 'http'}://${o.host}${port}`;
       res.statusCode = 302;
       res.setHeader('Location', waitingRoomUrl({ appKey: o.key, room, host, lang: options.lang, returnUrl: url.toString() }));
       res.end();
@@ -157,4 +209,10 @@ export function WaitingRoom(room: string, options: WaitingRoomOptions = {}): Typ
 export const HibiraPass = createParamDecorator((_: unknown, ctx: ExecutionContext): WaitingRoomPass | undefined => {
   const req = ctx.switchToHttp().getRequest<Req>();
   return req.hibiraPass ?? req.raw?.hibiraPass;
+});
+
+/** True when the current request was let in without a pass because the waiting page couldn't be reached. */
+export const HibiraFailOpen = createParamDecorator((_: unknown, ctx: ExecutionContext): boolean => {
+  const req = ctx.switchToHttp().getRequest<Req>();
+  return (req.hibiraFailOpen ?? req.raw?.hibiraFailOpen) === true;
 });

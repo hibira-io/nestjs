@@ -344,6 +344,14 @@ Create the room (rate, start time, `return_urls`) with the
 A pass is valid for 30 minutes by default and works in any browser; if each
 queue number may check out once, record `pass.ticketId` and refuse a repeat.
 
+`WaitingRoom('presale', { failOpen: true })` lets visitors without a pass
+through when the waiting page can't be reached. Before sending a visitor to
+the queue, the room's status URL is checked (`failOpenTimeoutMs`, 1500 by
+default, cached for 15 s); a timeout, network error or 5xx lets the request
+through with `@HibiraFailOpen()` true and no pass (`onFailOpen` is called
+each time). It is off by default, so the queue stays strict unless you choose
+availability over order.
+
 ## Options
 
 | Option | Environment | Default |
@@ -384,6 +392,6 @@ Laravel 的 `routes/channels.php`），模組會提供 pusher-js 與 Laravel Ech
 `useStream()` 顯示；`requestApproval()` 請人核准；`HibiraPushService` 發送推播。
 支援 Nest 10、11、12，Express 與 Fastify。`example/` 有一個可直接執行的即時訂單頁面範例。
 
-等候室（waiting room）：`consumer.apply(WaitingRoom('presale')).forRoutes(DropController)`，沒有 pass 的訪客會被導到 Hibira 託管的排隊頁，輪到時帶著簽名 pass 回來並存成 HttpOnly cookie，用 `@HibiraPass()` 取得號碼（Express 與 Fastify 皆可）。
+等候室（waiting room）：`consumer.apply(WaitingRoom('presale')).forRoutes(DropController)`，沒有 pass 的訪客會被導到 Hibira 託管的排隊頁，輪到時帶著簽名 pass 回來並存成 HttpOnly cookie，用 `@HibiraPass()` 取得號碼（Express 與 Fastify 皆可）。加上 `{ failOpen: true }` 後，若 Hibira 排隊頁連不上（逾時、網路錯誤或 5xx），訪客會直接放行（`@HibiraFailOpen()`），預設關閉。
 
 Chat API：`hibira.chat` 提供對話、訊息、已讀、離線推播等方法。Live Chat：`hibira.liveChatIdentity(user)` 產生已驗證訪客的簽名，讓登入使用者以本人身分聊天。
