@@ -161,7 +161,10 @@ function queryOf(request: any): Record<string, string> {
 }
 
 export function createChatController(options: HibiraChatRouteOptions): Type {
-  const prefix = (options.path ?? 'api/chat').replace(/^\/+|\/+$/g, '');
+  let prefix = options.path ?? 'api/chat';
+  // Trim slashes without a regex (linear on any input).
+  while (prefix.startsWith('/')) prefix = prefix.slice(1);
+  while (prefix.endsWith('/')) prefix = prefix.slice(0, -1);
 
   @Controller(prefix)
   class HibiraChatController {
