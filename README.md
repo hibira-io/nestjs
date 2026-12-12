@@ -277,6 +277,65 @@ Also `getConversation`, `deleteConversation`, `addMembers`, `removeMember`,
 for every other call (typing, reactions, edits, search, moderation). Errors
 throw `HibiraChatError` with `status` and `body`.
 
+## Customer-managed chat (your database)
+
+`HibiraChatModule` is a complete chat backend that keeps conversations,
+members, messages, read receipts and reactions **in your own database**, on
+your app's Kysely connection (PostgreSQL, MySQL/MariaDB or SQLite), and signs
+users in with your existing guards. Hibira carries only hints (`seq`, `rev`,
+user IDs) on private channels; message text never leaves your app. It needs
+Hibira Realtime only: no Chat API plan. (The `hibira.chat` client above is
+the other mode, Managed Chat, where Hibira stores the messages.)
+
+```sh
+npm install @hibira-io/node kysely pg      # or mysql2, better-sqlite3
+npx hibira-chat sql --dialect postgres     # DDL for your migration tool, or `migrate: true` in development
+```
+
+```ts
+import { HibiraChatModule, HibiraModule } from '@hibira-io/nestjs';
+
+@Module({
+  imports: [
+    HibiraModule.forRoot({ auth: { guards: [JwtAuthGuard] } }),   // serves /hibira/auth
+    HibiraChatModule.forRootAsync({
+      guards: [JwtAuthGuard],                                     // sets request.user
+      inject: [KYSELY],
+      useFactory: (db: Kysely<any>) => ({
+        db,
+        // user: (req) => ({ id: String(req.user.id), name: req.user.displayName }),  // default: request.user.id / .sub + .name
+        // tenant: (req) => req.user.orgId,                                          // optional: scope every query
+        // userNames: async (ids) => ...,  authorize: (action, ctx, conversation) => true,
+      }),
+    }),
+  ],
+})
+export class AppModule {}
+```
+
+This serves the routes of the shared
+[customer-managed chat spec](https://github.com/hibira-io/chat-ui/tree/main/spec)
+under `/api/chat` (`path` to change): `GET /me`, `GET|POST /conversations`,
+`GET|PATCH /conversations/:conversation`, members, messages (sync with
+`after` + `since_rev`, history with `before`), edit/delete by `:seq`,
+reactions, `read`, `typing` and `search`. Non-members get 404. It also
+registers `@HibiraChannel` authorizers for `private-chat.{id}` (current
+members only) and `private-chat-user.{id}` (that user only) on
+HibiraModule's auth route (`channels: false` to skip). Point
+[`@hibira-io/chat-ui`](https://github.com/hibira-io/chat-ui) or pusher-js at
+it with `channelAuthorization.endpoint = '/hibira/auth'`.
+
+Every change writes its hint to an outbox table in the same transaction; a
+worker in the app process publishes it at least once with backoff and a dead
+letter. With several processes, set `worker: false` and run
+`npx hibira-chat outbox:work` once. A database error is an error; it never
+falls back to Managed Chat. Inject `HIBIRA_CHAT_BACKEND` for server-side use,
+e.g. `backend.service.systemMessage(conversationId, 'Order shipped')`. All
+options, tables, limits and the feature list are in the
+[`@hibira-io/node` README](https://github.com/hibira-io/node#customer-managed-chat-your-database).
+It passes the spec's conformance suite on Express and Fastify, on all three
+databases.
+
 ## Live Chat verified visitors
 
 Let signed-in users chat as themselves on the [Hibira Live Chat](https://chat.hibira.io)
@@ -395,3 +454,5 @@ Laravel 的 `routes/channels.php`），模組會提供 pusher-js 與 Laravel Ech
 等候室（waiting room）：`consumer.apply(WaitingRoom('presale')).forRoutes(DropController)`，沒有 pass 的訪客會被導到 Hibira 託管的排隊頁，輪到時帶著簽名 pass 回來並存成 HttpOnly cookie，用 `@HibiraPass()` 取得號碼（Express 與 Fastify 皆可）。加上 `{ failOpen: true }` 後，若 Hibira 排隊頁連不上（逾時、網路錯誤或 5xx），訪客會直接放行（`@HibiraFailOpen()`），預設關閉。
 
 Chat API：`hibira.chat` 提供對話、訊息、已讀、離線推播等方法。Live Chat：`hibira.liveChatIdentity(user)` 產生已驗證訪客的簽名，讓登入使用者以本人身分聊天。
+
+客戶自管聊天：`HibiraChatModule` 把對話、成員、訊息、已讀與表情存在你自己的資料庫（Kysely 連線，支援 PostgreSQL、MySQL/MariaDB、SQLite），使用者沿用你既有的 guard 登入。Hibira 只在私有頻道上傳送「有變更」的提示（seq、rev、使用者 ID），不傳訊息內容，也不需要 Chat API 方案。模組提供 chat-ui 規格的 `/api/chat` 路由，並在 HibiraModule 的 `/hibira/auth` 授權 `private-chat.*` 與 `private-chat-user.*` 頻道。變更與 outbox 在同一交易寫入，worker 至少送達一次；資料庫出錯就回報錯誤，絕不退回 Managed Chat。需安裝 `@hibira-io/node`（0.2 以上）與 `kysely`。

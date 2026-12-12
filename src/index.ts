@@ -48,3 +48,16 @@ export {
   type WaitingRoomPass,
 } from './waiting-room';
 export { HibiraChat, HibiraChatError, liveChatUserHash, type ConversationFields, type SendMessageOptions } from './chat';
+export {
+  createChatController,
+  HIBIRA_CHAT_BACKEND,
+  HibiraChatChannels,
+  HibiraChatModule,
+  type ChatBackendLike,
+  type ChatContextLike,
+  type ChatUserLike,
+  type HibiraChatBackendOptions,
+  type HibiraChatModuleAsyncOptions,
+  type HibiraChatModuleOptions,
+  type HibiraChatRouteOptions,
+} from './chat-backend.module';

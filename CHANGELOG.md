@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Customer-managed chat**: `HibiraChatModule.forRoot()` / `forRootAsync()` serves the shared chat spec routes (chat-ui PROTOCOL v1.1) under `/api/chat` on the app's own database through `@hibira-io/node/chat-backend` (optional peers `@hibira-io/node` ≥ 0.2 and `kysely`), with your guards for sign-in, and registers `private-chat.*` / `private-chat-user.*` authorizers on HibiraModule's auth route. `HIBIRA_CHAT_BACKEND` injects the backend. Passes the shared conformance suite on Express and Fastify with SQLite, PostgreSQL and MySQL.
+
 ## 0.4.0
 
 - Waiting rooms: `WaitingRoom(room, { failOpen: true })` (off by default) lets visitors without a pass through when the Hibira waiting page can't be reached (timeout, network error or 5xx, checked with a 1.5 s timeout and cached 15 s). `@HibiraFailOpen()` marks those requests; `onFailOpen` is called for each; `queueReachable()` is the check on its own.
