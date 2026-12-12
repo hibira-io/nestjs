@@ -7,6 +7,12 @@ on:
 permissions:
   contents: read
 
+env:
+  # Shared spec: hibira-io/chat-ui spec/conformance (PROTOCOL v1.1).
+  CHAT_UI_SPEC_REF: 55cbb60882a16f2874409ad56aa1f592f5f8dafc
+  # Until @hibira-io/node 0.2.0 is on npm, the chat-backend job builds it from this branch.
+  HIBIRA_NODE_REF: claude/project-thread-xcq8sq
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -44,3 +50,46 @@ jobs:
       - run: npm ci
       - run: npm install --no-save @nestjs/common@${{ matrix.nest }} @nestjs/core@${{ matrix.nest }} @nestjs/platform-express@${{ matrix.nest }} @nestjs/platform-fastify@${{ matrix.nest }} @nestjs/testing@${{ matrix.nest }}
       - run: npm test
+
+  # HibiraChatModule (customer-managed chat) on each database, Express and
+  # Fastify, plus the shared conformance suite.
+  chat-backend:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        db: [sqlite, postgres, mysql]
+    env:
+      CHAT_DB: ${{ matrix.db }}
+      CHAT_DB_URL: ${{ matrix.db == 'postgres' && 'postgres://postgres:postgres@127.0.0.1:5432/chat' || 'mysql://root:root@127.0.0.1:3306/chat' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Start PostgreSQL 17
+        if: matrix.db == 'postgres'
+        run: |
+          docker run -d --name db -p 5432:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=chat postgres:17
+          for i in $(seq 1 60); do docker exec db pg_isready -U postgres && break; sleep 1; done
+      - name: Start MySQL 8.4
+        if: matrix.db == 'mysql'
+        run: |
+          docker run -d --name db -p 3306:3306 -e MYSQL_ROOT_PASSWORD=root -e MYSQL_DATABASE=chat mysql:8.4
+          for i in $(seq 1 90); do docker exec db mysql -uroot -proot -e 'select 1' chat >/dev/null 2>&1 && break; sleep 1; done
+      - run: npm ci
+      - name: Install @hibira-io/node (chat-backend), kysely and the drivers
+        run: |
+          if [ -n "$(npm view '@hibira-io/node@>=0.2.0' version 2>/dev/null)" ]; then
+            NODE_SDK='@hibira-io/node@^0.2.0'
+          else
+            git clone --depth 1 -b "$HIBIRA_NODE_REF" https://github.com/hibira-io/node.git "$RUNNER_TEMP/hibira-node"
+            (cd "$RUNNER_TEMP/hibira-node" && npm ci --ignore-scripts && npm run build && npm pack --pack-destination "$RUNNER_TEMP")
+            NODE_SDK="$(ls "$RUNNER_TEMP"/hibira-io-node-*.tgz)"
+          fi
+          npm install --no-save "$NODE_SDK" kysely@^0.28.20 better-sqlite3 pg mysql2
+      - run: rm -rf build && npx tsc -p tsconfig.test.json
+      - name: Fetch the conformance suite
+        run: curl -fsSL -o build/conformance.test.mjs "https://raw.githubusercontent.com/hibira-io/chat-ui/${CHAT_UI_SPEC_REF}/spec/conformance/conformance.test.mjs"
+      - name: HibiraChatModule + conformance (Express and Fastify)
+        run: CHAT_CONFORMANCE=build/conformance.test.mjs node --test --test-reporter=spec build/test/chat-backend.test.js
